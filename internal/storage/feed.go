@@ -84,6 +84,22 @@ func (s *Storage) AnotherFeedURLExists(userID, feedID int64, feedURL string) boo
 	return result
 }
 
+// FeedByURL returns a feed by its URL for the given user.
+func (s *Storage) FeedByURL(userID int64, feedURL string) (*model.Feed, error) {
+	feed, err := s.NewFeedQueryBuilder(userID).
+		WithFeedURL(feedURL).
+		GetFeed()
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf(`store: unable to fetch feed by URL %q: %v`, feedURL, err)
+	}
+
+	return feed, nil
+}
+
 // CountAllFeeds returns the number of feeds keyed by enabled, disabled, and total.
 func (s *Storage) CountAllFeeds() (map[string]int64, error) {
 	rows, err := s.db.Query(`SELECT disabled, count(*) FROM feeds GROUP BY disabled`)

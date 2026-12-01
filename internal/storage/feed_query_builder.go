@@ -60,6 +60,15 @@ func (f *feedQueryBuilder) WithFeedID(feedID int64) *feedQueryBuilder {
 	return f
 }
 
+// WithFeedURL filter by feed URL.
+func (f *feedQueryBuilder) WithFeedURL(feedURL string) *feedQueryBuilder {
+	if feedURL != "" {
+		f.conditions = append(f.conditions, "f.feed_url = $"+strconv.Itoa(len(f.args)+1))
+		f.args = append(f.args, feedURL)
+	}
+	return f
+}
+
 // WithCounters let the builder return feeds with counters of statuses of entries.
 func (f *feedQueryBuilder) WithCounters() *feedQueryBuilder {
 	f.withCounters = true
