@@ -28,13 +28,13 @@ var (
 	ErrDuplicatedFeed   = errors.New("fetcher: duplicated feed")
 )
 
-func getTranslatedLocalizedError(store *storage.Storage, userID int64, originalFeed *model.Feed, localizedError *locale.LocalizedErrorWrapper) *locale.LocalizedErrorWrapper {
+func getTranslatedLocalizedError(store *storage.Storage, userID int64, originalFeed *model.Feed, localizedError *locale.LocalizedErrorWrapper, originalCheckedAt time.Time) *locale.LocalizedErrorWrapper {
 	user, storeErr := store.UserByID(userID)
 	if storeErr != nil {
 		return locale.NewLocalizedErrorWrapper(storeErr, "error.database_error", storeErr)
 	}
 	originalFeed.WithTranslatedErrorMessage(localizedError.Translate(user.Language))
-	store.UpdateFeedError(originalFeed)
+	store.UpdateFeedErrorWithCheck(originalFeed, originalCheckedAt)
 	return localizedError
 }
 
@@ -218,6 +218,13 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 		return locale.NewLocalizedErrorWrapper(ErrFeedNotFound, "error.feed_not_found")
 	}
 
+	// Capture the feed's checked_at as read from the database before we
+	// mutate it. This is used for optimistic concurrency control: when a
+	// concurrent refresh updates this feed first, our later UpdateFeed /
+	// UpdateFeedError will be skipped because the checked_at no longer
+	// matches, preventing stale metadata from overwriting fresher data.
+	originalCheckedAt := originalFeed.CheckedAt
+
 	weeklyEntryCount := 0
 	if config.Opts.PollingScheduler() == model.SchedulerEntryFrequency {
 		var weeklyCountErr error
@@ -271,12 +278,12 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 			slog.String("feed_url", urllib.RedactedURL(originalFeed.FeedURL)),
 			slog.Any("error", localizedError.Error()),
 		)
-		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError, originalCheckedAt)
 	}
 
 	if store.AnotherFeedURLExists(userID, originalFeed.ID, responseHandler.EffectiveURL()) {
 		localizedError := locale.NewLocalizedErrorWrapper(ErrDuplicatedFeed, "error.duplicated_feed")
-		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError, originalCheckedAt)
 	}
 
 	if ignoreHTTPCache || responseHandler.IsModified(originalFeed.EtagHeader, originalFeed.LastModifiedHeader) {
@@ -299,7 +306,7 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 			if errors.Is(parseErr, parser.ErrFeedFormatNotDetected) {
 				localizedError = locale.NewLocalizedErrorWrapper(parseErr, "error.feed_format_not_detected", parseErr)
 			}
-			return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+			return getTranslatedLocalizedError(store, userID, originalFeed, localizedError, originalCheckedAt)
 		}
 
 		// Use the RSS TTL value, or the Cache-Control or Expires HTTP headers if available.
@@ -334,7 +341,7 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 		newEntries, storeErr := store.RefreshFeedEntries(originalFeed.UserID, originalFeed.ID, originalFeed.Entries, updateExistingEntries)
 		if storeErr != nil {
 			localizedError := locale.NewLocalizedErrorWrapper(storeErr, "error.database_error", storeErr)
-			return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+			return getTranslatedLocalizedError(store, userID, originalFeed, localizedError, originalCheckedAt)
 		}
 
 		userIntegrations, intErr := store.Integration(userID)
@@ -373,9 +380,9 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 
 	originalFeed.ResetErrorCounter()
 
-	if storeErr := store.UpdateFeed(originalFeed); storeErr != nil {
+	if _, storeErr := store.UpdateFeedWithCheck(originalFeed, originalCheckedAt); storeErr != nil {
 		localizedError := locale.NewLocalizedErrorWrapper(storeErr, "error.database_error", storeErr)
-		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError, originalCheckedAt)
 	}
 
 	return nil

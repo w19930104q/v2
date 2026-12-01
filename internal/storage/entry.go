@@ -20,6 +20,10 @@ import (
 // (feed_id, hash) pair has a tombstone recording a prior deletion.
 var ErrEntryTombstoned = errors.New("store: entry is tombstoned")
 
+// ErrEntryAlreadyExists is returned when createEntry hits a unique constraint
+// violation because a concurrent refresh already inserted the same entry.
+var ErrEntryAlreadyExists = errors.New("store: entry already exists")
+
 // ErrEntryNotFound is returned when the entry does not exist or belongs to another user.
 var ErrEntryNotFound = errors.New(`store: entry not found`)
 
@@ -150,6 +154,9 @@ func (s *Storage) createEntry(tx *sql.Tx, entry *model.Entry) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrEntryTombstoned
 	}
+	if isUniqueViolation(err) {
+		return ErrEntryAlreadyExists
+	}
 	if err != nil {
 		return fmt.Errorf(`store: unable to create entry %q (feed #%d): %v`, entry.URL, entry.FeedID, err)
 	}
@@ -229,6 +236,13 @@ func (s *Storage) entryExists(tx *sql.Tx, entry *model.Entry) (bool, error) {
 	}
 
 	return result, nil
+}
+
+// isUniqueViolation reports whether err is a PostgreSQL unique constraint
+// violation (SQLSTATE 23505).
+func isUniqueViolation(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505"
 }
 
 func (s *Storage) getEntryIDByHash(tx *sql.Tx, feedID int64, entryHash string) (int64, error) {
@@ -344,6 +358,13 @@ func (s *Storage) RefreshFeedEntries(userID, feedID int64, entries model.Entries
 			}
 		} else {
 			err = s.createEntry(tx, entry)
+			if errors.Is(err, ErrEntryAlreadyExists) {
+				// Another concurrent refresh inserted this entry between
+				// our existence check and our insert. The transaction is
+				// aborted; rollback and skip.
+				tx.Rollback()
+				continue
+			}
 			switch {
 			case errors.Is(err, ErrEntryTombstoned):
 				err = nil

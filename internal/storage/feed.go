@@ -436,6 +436,117 @@ func (s *Storage) UpdateFeed(feed *model.Feed) (err error) {
 	return nil
 }
 
+// UpdateFeedWithCheck is like UpdateFeed but only applies when the feed's
+// checked_at in the database still matches originalCheckedAt. This prevents
+// a late-arriving concurrent refresh from overwriting metadata that was
+// already updated by a refresh that finished earlier.
+// Returns true when the update was applied, false when it was skipped because
+// another refresh updated the feed first.
+func (s *Storage) UpdateFeedWithCheck(feed *model.Feed, originalCheckedAt time.Time) (bool, error) {
+	query := `
+		UPDATE
+			feeds
+		SET
+			feed_url=$1,
+			site_url=$2,
+			title=$3,
+			category_id=$4,
+			etag_header=$5,
+			last_modified_header=$6,
+			checked_at=$7,
+			parsing_error_msg=$8,
+			parsing_error_count=$9,
+			scraper_rules=$10,
+			rewrite_rules=$11,
+			blocklist_rules=$12,
+			keeplist_rules=$13,
+			block_filter_entry_rules=$14,
+			keep_filter_entry_rules=$15,
+			crawler=$16,
+			user_agent=$17,
+			cookie=$18,
+			username=$19,
+			password=$20,
+			disabled=$21,
+			next_check_at=$22,
+			ignore_http_cache=$23,
+			allow_self_signed_certificates=$24,
+			fetch_via_proxy=$25,
+			hide_globally=$26,
+			url_rewrite_rules=$27,
+			no_media_player=$28,
+			apprise_service_urls=$29,
+			webhook_url=$30,
+			disable_http2=$31,
+			description=$32,
+			ntfy_enabled=$33,
+			ntfy_priority=$34,
+			ntfy_topic=$35,
+			pushover_enabled=$36,
+			pushover_priority=$37,
+			proxy_url=$38,
+			ignore_entry_updates=$39,
+			language=$40
+		WHERE
+			id=$41 AND user_id=$42 AND checked_at=$43
+	`
+	result, err := s.db.Exec(query,
+		feed.FeedURL,
+		feed.SiteURL,
+		feed.Title,
+		feed.Category.ID,
+		feed.EtagHeader,
+		feed.LastModifiedHeader,
+		feed.CheckedAt,
+		feed.ParsingErrorMsg,
+		feed.ParsingErrorCount,
+		feed.ScraperRules,
+		feed.RewriteRules,
+		feed.BlocklistRules,
+		feed.KeeplistRules,
+		feed.BlockFilterEntryRules,
+		feed.KeepFilterEntryRules,
+		feed.Crawler,
+		feed.UserAgent,
+		feed.Cookie,
+		feed.Username,
+		feed.Password,
+		feed.Disabled,
+		feed.NextCheckAt,
+		feed.IgnoreHTTPCache,
+		feed.AllowSelfSignedCertificates,
+		feed.FetchViaProxy,
+		feed.HideGlobally,
+		feed.UrlRewriteRules,
+		feed.NoMediaPlayer,
+		feed.AppriseServiceURLs,
+		feed.WebhookURL,
+		feed.DisableHTTP2,
+		feed.Description,
+		feed.NtfyEnabled,
+		feed.NtfyPriority,
+		feed.NtfyTopic,
+		feed.PushoverEnabled,
+		feed.PushoverPriority,
+		feed.ProxyURL,
+		feed.IgnoreEntryUpdates,
+		feed.Language,
+		feed.ID,
+		feed.UserID,
+		originalCheckedAt,
+	)
+	if err != nil {
+		return false, fmt.Errorf(`store: unable to update feed #%d (%s): %v`, feed.ID, feed.FeedURL, err)
+	}
+
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf(`store: unable to get rows affected for feed #%d (%s): %v`, feed.ID, feed.FeedURL, err)
+	}
+
+	return n > 0, nil
+}
+
 // UpdateFeedError persists the parsing error fields for the given feed.
 func (s *Storage) UpdateFeedError(feed *model.Feed) (err error) {
 	query := `
@@ -462,6 +573,42 @@ func (s *Storage) UpdateFeedError(feed *model.Feed) (err error) {
 	}
 
 	return nil
+}
+
+// UpdateFeedErrorWithCheck is like UpdateFeedError but only applies when the
+// feed's checked_at still matches originalCheckedAt. This prevents a late
+// error response from clobbering a successful refresh that already committed.
+func (s *Storage) UpdateFeedErrorWithCheck(feed *model.Feed, originalCheckedAt time.Time) (bool, error) {
+	query := `
+		UPDATE
+			feeds
+		SET
+			parsing_error_msg=$1,
+			parsing_error_count=$2,
+			checked_at=$3,
+			next_check_at=$4
+		WHERE
+			id=$5 AND user_id=$6 AND checked_at=$7
+	`
+	result, err := s.db.Exec(query,
+		feed.ParsingErrorMsg,
+		feed.ParsingErrorCount,
+		feed.CheckedAt,
+		feed.NextCheckAt,
+		feed.ID,
+		feed.UserID,
+		originalCheckedAt,
+	)
+	if err != nil {
+		return false, fmt.Errorf(`store: unable to update feed error #%d (%s): %v`, feed.ID, feed.FeedURL, err)
+	}
+
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf(`store: unable to get rows affected for feed error #%d (%s): %v`, feed.ID, feed.FeedURL, err)
+	}
+
+	return n > 0, nil
 }
 
 // RemoveFeed removes the given feed along with its entries and enclosures.
