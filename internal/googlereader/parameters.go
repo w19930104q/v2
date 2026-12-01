@@ -36,4 +36,6 @@ const (
 	paramContinuation = "c"
 	// paramTimestamp - name of the parameter for unix timestamp
 	paramTimestamp = "ts"
+	// paramChangedSince - name of the parameter for filtering by changed_at timestamp
+	paramChangedSince = "cs"
 )

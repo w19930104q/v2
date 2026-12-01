@@ -67,6 +67,175 @@ func TestItems(t *testing.T) {
 	}
 }
 
+
+
+func TestItemsChangedSince(t *testing.T) {
+	t.Parallel()
+
+	user := newTestUser(t)
+	_, entries := subscribeToFixture(t, user)
+
+	ids := sortedIDs(entryIDs(entries)...)
+	oldest, middle, newest := ids[0], ids[1], ids[2]
+
+	// Mark middle entry as read — this changes its changed_at timestamp.
+	if err := user.rest.UpdateEntries([]int64{middle}, miniflux.EntryStatusRead); err != nil {
+		t.Fatal(err)
+	}
+
+	// Get the changed_at of the middle entry to use as a reference point.
+	entry, err := user.rest.Entry(middle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedAt := entry.ChangedAt.Unix()
+
+	// changed_since with a timestamp just before the change should include the changed entry.
+	justBefore := changedAt - 1
+	var result itemsResult
+	user.fever.getJSON(t, url.Values{"items": {""}, 
+		"changed_since": {strconv.FormatInt(justBefore, 10)},
+	}, &result)
+
+	found := false
+	for _, item := range result.Items {
+		if item.ID == middle {
+			found = true
+			if item.IsRead != 1 {
+				t.Errorf("Expected entry %d to be read in changed_since response, got IsRead=%d", middle, item.IsRead)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("Expected changed_since response to include entry %d whose status changed, got %v", middle, result.ids())
+	}
+
+	// changed_since with a timestamp after the change should NOT include the changed entry.
+	justAfter := changedAt + 1
+	var result2 itemsResult
+	user.fever.getJSON(t, url.Values{"items": {""}, 
+		"changed_since": {strconv.FormatInt(justAfter, 10)},
+	}, &result2)
+
+	for _, item := range result2.Items {
+		if item.ID == middle {
+			t.Errorf("Expected changed_since response to exclude entry %d after its change time", middle)
+		}
+	}
+
+	// changed_since=0 should be ignored (return oldest first, default behavior).
+	var result3 itemsResult
+	user.fever.getJSON(t, url.Values{"items": {""}, 
+		"changed_since": {"0"},
+	}, &result3)
+
+	if !slices.Equal(result3.ids(), []int64{oldest, middle, newest}) {
+		t.Errorf("Expected changed_since=0 to return oldest items first, got %v", result3.ids())
+	}
+}
+
+func TestItemsSinceIDWithChangedSince(t *testing.T) {
+	t.Parallel()
+
+	user := newTestUser(t)
+	_, entries := subscribeToFixture(t, user)
+
+	ids := sortedIDs(entryIDs(entries)...)
+	oldest, middle, newest := ids[0], ids[1], ids[2]
+
+	// Mark the oldest entry as read, changing its changed_at.
+	if err := user.rest.UpdateEntries([]int64{oldest}, miniflux.EntryStatusRead); err != nil {
+		t.Fatal(err)
+	}
+
+	entry, err := user.rest.Entry(oldest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedAt := entry.ChangedAt.Unix()
+
+	// since_id=middle + changed_since just before the change:
+	// should include both: entry newest (id > middle) AND entry oldest (changed_at > changed_since).
+	// The oldest entry has id < middle but its status changed.
+	justBefore := changedAt - 1
+	var result itemsResult
+	user.fever.getJSON(t, url.Values{"items": {""}, 
+		"since_id":      {formatID(middle)},
+		"changed_since": {strconv.FormatInt(justBefore, 10)},
+	}, &result)
+
+	hasNewest := false
+	hasOldest := false
+	for _, item := range result.Items {
+		if item.ID == newest {
+			hasNewest = true
+		}
+		if item.ID == oldest {
+			hasOldest = true
+			if item.IsRead != 1 {
+				t.Errorf("Expected oldest entry %d to be read, got IsRead=%d", oldest, item.IsRead)
+			}
+		}
+	}
+	if !hasNewest {
+		t.Errorf("Expected since_id+changed_since to include newest entry %d (id > since_id), got %v", newest, result.ids())
+	}
+	if !hasOldest {
+		t.Errorf("Expected since_id+changed_since to include oldest entry %d (changed_at > changed_since), got %v", oldest, result.ids())
+	}
+}
+
+func TestMaxIDWithChangedSince(t *testing.T) {
+	t.Parallel()
+
+	user := newTestUser(t)
+	_, entries := subscribeToFixture(t, user)
+
+	ids := sortedIDs(entryIDs(entries)...)
+	oldest, middle, newest := ids[0], ids[1], ids[2]
+
+	// Mark the newest entry as read.
+	if err := user.rest.UpdateEntries([]int64{newest}, miniflux.EntryStatusRead); err != nil {
+		t.Fatal(err)
+	}
+
+	entry, err := user.rest.Entry(newest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedAt := entry.ChangedAt.Unix()
+
+	// max_id=middle + changed_since just before the change:
+	// should include entry middle (id < max_id) and entry newest (changed_at > changed_since).
+	justBefore := changedAt - 1
+	var result itemsResult
+	user.fever.getJSON(t, url.Values{"items": {""}, 
+		"max_id":        {formatID(middle)},
+		"changed_since": {strconv.FormatInt(justBefore, 10)},
+	}, &result)
+
+	// Items are returned newest first with max_id.
+	hasMiddle := false
+	hasNewest := false
+	for _, item := range result.Items {
+		if item.ID == middle {
+			hasMiddle = true
+		}
+		if item.ID == newest {
+			hasNewest = true
+			if item.IsRead != 1 {
+				t.Errorf("Expected newest entry %d to be read, got IsRead=%d", newest, item.IsRead)
+			}
+		}
+	}
+	if !hasMiddle {
+		t.Errorf("Expected max_id+changed_since to include middle entry %d, got %v", middle, result.ids())
+	}
+	if !hasNewest {
+		t.Errorf("Expected max_id+changed_since to include newest entry %d (changed_at > changed_since), got %v", newest, result.ids())
+	}
+}
+
 func TestItemsSelection(t *testing.T) {
 	t.Parallel()
 

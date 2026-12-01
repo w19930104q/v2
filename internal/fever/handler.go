@@ -249,6 +249,17 @@ func (h *feverHandler) handleItems(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case request.HasQueryParam(r, "since_id"):
 		sinceID := request.QueryInt64Param(r, "since_id", 0)
+		changedSince := request.QueryInt64Param(r, "changed_since", 0)
+		if changedSince > 0 {
+			slog.Debug("[Fever] Fetching items since a given date and entry ID",
+				slog.Int64("user_id", userID),
+				slog.Int64("since_id", sinceID),
+				slog.Int64("changed_since", changedSince),
+			)
+			builder = builder.AfterChangedDateOrEntryID(time.Unix(changedSince, 0), sinceID)
+			builder = builder.WithSorting("id", "ASC")
+			break
+		}
 		if sinceID > 0 {
 			slog.Debug("[Fever] Fetching items since a given date",
 				slog.Int64("user_id", userID),
@@ -259,6 +270,17 @@ func (h *feverHandler) handleItems(w http.ResponseWriter, r *http.Request) {
 		builder = builder.WithSorting("id", "ASC")
 	case request.HasQueryParam(r, "max_id"):
 		maxID := request.QueryInt64Param(r, "max_id", 0)
+		changedSince := request.QueryInt64Param(r, "changed_since", 0)
+		if changedSince > 0 {
+			slog.Debug("[Fever] Fetching items before a given item ID, changed since a given date",
+				slog.Int64("user_id", userID),
+				slog.Int64("max_id", maxID),
+				slog.Int64("changed_since", changedSince),
+			)
+			builder = builder.BeforeChangedDateOrEntryID(time.Unix(changedSince, 0), maxID)
+			builder = builder.WithSorting("id", "DESC")
+			break
+		}
 		if maxID > 0 {
 			slog.Debug("[Fever] Fetching items before a given item ID",
 				slog.Int64("user_id", userID),
@@ -277,6 +299,16 @@ func (h *feverHandler) handleItems(w http.ResponseWriter, r *http.Request) {
 		builder = builder.WithEntryIDs(itemIDs...).
 			WithSorting("id", "ASC")
 	default:
+		changedSince := request.QueryInt64Param(r, "changed_since", 0)
+		if changedSince > 0 {
+			slog.Debug("[Fever] Fetching items changed since a given date",
+				slog.Int64("user_id", userID),
+				slog.Int64("changed_since", changedSince),
+			)
+			builder = builder.AfterChangedDate(time.Unix(changedSince, 0))
+			builder = builder.WithSorting("changed_at", "DESC")
+			break
+		}
 		slog.Debug("[Fever] Fetching oldest items",
 			slog.Int64("user_id", userID),
 		)

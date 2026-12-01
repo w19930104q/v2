@@ -1049,6 +1049,10 @@ func (h *greaderHandler) handleReadingListStreamHandler(w http.ResponseWriter, r
 		builder = builder.BeforePublishedDate(time.Unix(rm.StopTime, 0))
 	}
 
+	if rm.ChangedSince > 0 {
+		builder = builder.AfterChangedDate(time.Unix(rm.ChangedSince, 0))
+	}
+
 	itemRefs, continuation, err := getItemRefsAndContinuation(*builder, rm)
 	if err != nil {
 		response.JSONServerError(w, r, err)
@@ -1072,6 +1076,10 @@ func (h *greaderHandler) handleStarredStreamHandler(w http.ResponseWriter, r *ht
 
 	if rm.StopTime > 0 {
 		builder = builder.BeforePublishedDate(time.Unix(rm.StopTime, 0))
+	}
+
+	if rm.ChangedSince > 0 {
+		builder = builder.AfterChangedDate(time.Unix(rm.ChangedSince, 0))
 	}
 
 	itemRefs, continuation, err := getItemRefsAndContinuation(*builder, rm)
@@ -1098,6 +1106,10 @@ func (h *greaderHandler) handleReadStreamHandler(w http.ResponseWriter, r *http.
 
 	if rm.StopTime > 0 {
 		builder = builder.BeforePublishedDate(time.Unix(rm.StopTime, 0))
+	}
+
+	if rm.ChangedSince > 0 {
+		builder = builder.AfterChangedDate(time.Unix(rm.ChangedSince, 0))
 	}
 
 	itemRefs, continuation, err := getItemRefsAndContinuation(*builder, rm)
@@ -1186,6 +1198,10 @@ func (h *greaderHandler) handleFeedStreamHandler(w http.ResponseWriter, r *http.
 
 	if rm.StopTime > 0 {
 		builder = builder.BeforePublishedDate(time.Unix(rm.StopTime, 0))
+	}
+
+	if rm.ChangedSince > 0 {
+		builder = builder.AfterChangedDate(time.Unix(rm.ChangedSince, 0))
 	}
 
 	applyStreamFilters(r, builder, rm)

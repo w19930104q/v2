@@ -20,6 +20,7 @@ type requestModifiers struct {
 	SortDirection     string
 	StartTime         int64
 	StopTime          int64
+	ChangedSince      int64
 	ContinuationToken string
 	UserID            int64
 }
@@ -54,6 +55,8 @@ func (r requestModifiers) String() string {
 	results = append(results, fmt.Sprintf("Start Time: %d", r.StartTime))
 	results = append(results, fmt.Sprintf("Stop Time: %d", r.StopTime))
 
+	results = append(results, fmt.Sprintf("Changed Since: %d", r.ChangedSince))
+
 	return strings.Join(results, "; ")
 }
 
@@ -87,5 +90,6 @@ func parseStreamFilterFromRequest(r *http.Request) (requestModifiers, error) {
 	result.Offset = request.QueryIntParam(r, paramContinuation, 0)
 	result.StartTime = request.QueryInt64Param(r, paramStreamStartTime, int64(0))
 	result.StopTime = request.QueryInt64Param(r, paramStreamStopTime, int64(0))
+	result.ChangedSince = request.QueryInt64Param(r, paramChangedSince, int64(0))
 	return result, nil
 }

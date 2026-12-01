@@ -21,6 +21,7 @@ type EntryQueryBuilder struct {
 	store           *Storage
 	args            []any
 	conditions      []string
+	orGroups        [][]string
 	sortExpressions []entrySortExpression
 	limit           int
 	offset          int
@@ -32,6 +33,32 @@ type entrySortExpression struct {
 	column     string
 	direction  string
 	expression string
+}
+
+// WithOrGroup combines the conditions added between this call and EndOrGroup with OR logic
+// instead of the default AND. Groups nest: each call pushes a new group.
+func (e *EntryQueryBuilder) BeginOrGroup() *EntryQueryBuilder {
+	e.orGroups = append(e.orGroups, nil)
+	return e
+}
+
+// EndOrGroup closes the innermost OR group and appends the combined condition.
+// Conditions added since the matching BeginOrGroup are joined with OR.
+func (e *EntryQueryBuilder) EndOrGroup() *EntryQueryBuilder {
+	if len(e.orGroups) == 0 {
+		return e
+	}
+	group := e.orGroups[len(e.orGroups)-1]
+	e.orGroups = e.orGroups[:len(e.orGroups)-1]
+	if len(group) > 0 {
+		combined := "(" + strings.Join(group, " OR ") + ")"
+		if len(e.orGroups) > 0 {
+			e.orGroups[len(e.orGroups)-1] = append(e.orGroups[len(e.orGroups)-1], combined)
+		} else {
+			e.conditions = append(e.conditions, combined)
+		}
+	}
+	return e
 }
 
 // WithEnclosures fetches enclosures for each entry.
@@ -85,6 +112,47 @@ func (e *EntryQueryBuilder) BeforeChangedDate(date time.Time) *EntryQueryBuilder
 func (e *EntryQueryBuilder) AfterChangedDate(date time.Time) *EntryQueryBuilder {
 	e.conditions = append(e.conditions, "e.changed_at > $"+strconv.Itoa(len(e.args)+1))
 	e.args = append(e.args, date)
+	return e
+}
+
+// AfterChangedDateOrEntryID adds an OR condition between changed_at and entry ID.
+// Used when both a timestamp and an entry ID are the sync anchors:
+// items whose status changed since the last sync OR items created after the last known ID.
+func (e *EntryQueryBuilder) AfterChangedDateOrEntryID(changedSince time.Time, entryID int64) *EntryQueryBuilder {
+	nArgs := len(e.args)
+	cond := fmt.Sprintf("(e.changed_at > $%d OR e.id > $%d)", nArgs+1, nArgs+2)
+	e.args = append(e.args, changedSince, entryID)
+	if len(e.orGroups) > 0 {
+		e.orGroups[len(e.orGroups)-1] = append(e.orGroups[len(e.orGroups)-1], cond)
+	} else {
+		e.conditions = append(e.conditions, cond)
+	}
+	return e
+}
+
+// BeforeChangedDateOrEntryID adds an OR condition between changed_at and a max entry ID.
+// Used for the Fever max_id parameter: items whose status changed OR items with id < maxID.
+// When maxID is 0, only the changed_at filter is effective.
+func (e *EntryQueryBuilder) BeforeChangedDateOrEntryID(changedSince time.Time, maxID int64) *EntryQueryBuilder {
+	nArgs := len(e.args)
+	if maxID > 0 {
+		cond := fmt.Sprintf("(e.changed_at > $%d OR e.id < $%d)", nArgs+1, nArgs+2)
+		e.args = append(e.args, changedSince, maxID)
+		if len(e.orGroups) > 0 {
+			e.orGroups[len(e.orGroups)-1] = append(e.orGroups[len(e.orGroups)-1], cond)
+		} else {
+			e.conditions = append(e.conditions, cond)
+		}
+	} else {
+		// max_id=0 means "newest items first"; with changed_since, fall back to changed_at only.
+		cond := fmt.Sprintf("(e.changed_at > $%d)", nArgs+1)
+		e.args = append(e.args, changedSince)
+		if len(e.orGroups) > 0 {
+			e.orGroups[len(e.orGroups)-1] = append(e.orGroups[len(e.orGroups)-1], cond)
+		} else {
+			e.conditions = append(e.conditions, cond)
+		}
+	}
 	return e
 }
 
@@ -541,7 +609,19 @@ func (e *EntryQueryBuilder) contentColumn() string {
 }
 
 func (e *EntryQueryBuilder) buildCondition() string {
-	return strings.Join(e.conditions, " AND ")
+	if len(e.conditions) == 0 {
+		return "TRUE"
+	}
+	// Wrap every top-level condition with parentheses in case any are OR-groups.
+	wrapped := make([]string, len(e.conditions))
+	for i, c := range e.conditions {
+		if strings.HasPrefix(c, "(") && strings.HasSuffix(c, ")") {
+			wrapped[i] = c
+		} else {
+			wrapped[i] = "(" + c + ")"
+		}
+	}
+	return strings.Join(wrapped, " AND ")
 }
 
 func (e *EntryQueryBuilder) buildSorting(entryIDsOnly bool) (string, error) {
