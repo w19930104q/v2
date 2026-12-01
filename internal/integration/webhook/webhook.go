@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"miniflux.app/v2/internal/crypto"
@@ -18,6 +20,9 @@ import (
 const (
 	NewEntriesEventType = "new_entries"
 	SaveEntryEventType  = "save_entry"
+
+	maxWebhookRetries     = 3
+	webhookRetryBaseDelay = 1 * time.Second
 )
 
 type Client struct {
@@ -93,6 +98,19 @@ func (c *Client) SendNewEntriesWebhookEvent(feed *model.Feed, entries model.Entr
 			Tags:        entry.Tags,
 		})
 	}
+
+	// Sort entries by ID for deterministic ordering across replays.
+	slices.SortFunc(webhookEntries, func(a, b *WebhookEntry) int {
+		switch {
+		case a.ID < b.ID:
+			return -1
+		case a.ID > b.ID:
+			return 1
+		default:
+			return 0
+		}
+	})
+
 	return c.makeRequest(NewEntriesEventType, &WebhookNewEntriesEvent{
 		EventType: NewEntriesEventType,
 		Feed: &WebhookFeed{
@@ -119,23 +137,62 @@ func (c *Client) makeRequest(eventType string, payload any) error {
 		return fmt.Errorf("webhook: unable to encode request body: %v", err)
 	}
 
-	response, err := client.NewRequestBuilder(c.webhookURL).
-		WithMethod(http.MethodPost).
-		WithSecretEndpoint().
-		WithJSONBody(requestBody).
-		WithHeader("X-Miniflux-Signature", crypto.GenerateSHA256Hmac(c.webhookSecret, requestBody)).
-		WithHeader("X-Miniflux-Event-Type", eventType).
-		Do()
-	if err != nil {
-		return fmt.Errorf("webhook: %w", err)
-	}
-	defer response.Body.Close()
+	return c.sendWithRetry(eventType, requestBody)
+}
 
-	if response.StatusCode >= 400 {
-		return fmt.Errorf("webhook: incorrect response status code %d", response.StatusCode)
+// sendWithRetry delivers a webhook payload with deterministic retry
+// behaviour. The body is marshaled once before retries so the same bytes are
+// replayed on every attempt, and backoff follows a fixed exponential schedule
+// without jitter. A 4xx response is treated as terminal (no retry); network
+// errors and 5xx responses are retried.
+func (c *Client) sendWithRetry(eventType string, requestBody []byte) error {
+	if c.webhookURL == "" {
+		return errors.New(`webhook: missing webhook URL`)
 	}
 
-	return nil
+	var lastErr error
+
+	for attempt := 0; attempt < maxWebhookRetries; attempt++ {
+		if attempt > 0 {
+			delay := webhookRetryBaseDelay * time.Duration(1<<(attempt-1))
+			slog.Warn("Retrying webhook request",
+				slog.String("event_type", eventType),
+				slog.Int("attempt", attempt+1),
+				slog.Int("max_attempts", maxWebhookRetries),
+				slog.Duration("delay", delay),
+				slog.Any("previous_error", lastErr),
+			)
+
+			timer := time.NewTimer(delay)
+			<-timer.C
+		}
+
+		response, err := client.NewRequestBuilder(c.webhookURL).
+			WithMethod(http.MethodPost).
+			WithSecretEndpoint().
+			WithJSONBody(requestBody).
+			WithHeader("X-Miniflux-Signature", crypto.GenerateSHA256Hmac(c.webhookSecret, requestBody)).
+			WithHeader("X-Miniflux-Event-Type", eventType).
+			Do()
+
+		if err == nil {
+			response.Body.Close()
+
+			if response.StatusCode < 400 {
+				return nil
+			}
+
+			if response.StatusCode < 500 {
+				return fmt.Errorf("webhook: incorrect response status code %d", response.StatusCode)
+			}
+
+			lastErr = fmt.Errorf("webhook: incorrect response status code %d", response.StatusCode)
+		} else {
+			lastErr = fmt.Errorf("webhook: %w", err)
+		}
+	}
+
+	return lastErr
 }
 
 type WebhookFeed struct {
